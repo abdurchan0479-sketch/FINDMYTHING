@@ -102,7 +102,6 @@ import {
     populateSelectOptions();
     bindEvents();
     setupAuthListeners();
-    setupRealtimeFirestore();
     handleRouting();
     renderDashboard();
     updateNavigationBadges();
@@ -177,13 +176,12 @@ import {
   }
 
   function syncFirestoreItems() {
-    const combined = [...firestoreLost, ...firestoreFound];
-    if (combined.length > 0) {
-      state.items = combined;
-    } else if (typeof INITIAL_ITEMS !== 'undefined' && Array.isArray(INITIAL_ITEMS)) {
-      // If Firestore is empty initially, retain sample data
-      state.items = [...INITIAL_ITEMS];
+    if (isFirebaseConfigured()) {
+      state.items = state.currentUser
+        ? [...firestoreLost, ...firestoreFound]
+        : [];
     }
+
     renderDashboard();
     renderItemsDirectory();
     updateNavigationBadges();
@@ -191,17 +189,22 @@ import {
 
   // --- 3. Authentication State & UI Updates ---
   let notificationsUnsubscribe = null;
+  let claimsUnsubscribe = null;
 
   function setupAuthListeners() {
     onAuthChanged((user, profile) => {
+      if (claimsUnsubscribe) {
+        claimsUnsubscribe();
+        claimsUnsubscribe = null;
+      }
       state.currentUser = user;
       state.currentUserProfile = profile;
       updateAuthUI(user, profile);
-
       // Subscribe to real-time claims
       if (user && isFirebaseConfigured()) {
+        setupRealtimeFirestore();
         const userIsAdmin = profile && profile.role === 'admin';
-        subscribeClaims((claims) => {
+        claimsUnsubscribe = subscribeClaims((claims) => {
           state.claims = claims;
           updateAdminPendingBadge();
           if (document.getElementById('admin-claims-modal')?.classList.contains('open')) {
@@ -232,6 +235,16 @@ import {
         if (notificationsUnsubscribe) {
           notificationsUnsubscribe();
           notificationsUnsubscribe = null;
+        }
+
+        state.firestoreUnsubscribes.forEach(unsub => unsub());
+        state.firestoreUnsubscribes = [];
+
+        firestoreLost = [];
+        firestoreFound = [];
+
+        if (isFirebaseConfigured()) {
+          state.items = [];
         }
 
         state.claims = [];

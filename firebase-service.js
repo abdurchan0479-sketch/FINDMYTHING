@@ -684,9 +684,16 @@ export async function submitClaim({ itemId, itemTitle, itemType, itemCollection,
     throw new Error('Your Student ID is required for verification.');
   }
 
-  const claimId = `CLM-${Date.now()}`;
+  // Generate a cryptographically random Firestore document reference WITHOUT
+  // writing yet. doc(collection()) pre-allocates a random ID client-side so we
+  // can embed it in the payload and write everything in a single setDoc().
+  // This eliminates the predictable CLM-<timestamp> race-condition vector (V-5)
+  // AND avoids the second updateDoc() call that the claims update rule blocks
+  // for non-admin users (allow update: if isAdmin()).
+  const claimId = doc(collection(db, 'claims')).id;
+
   const claimData = {
-    id: claimId,
+    id: claimId,                   // stored inside the document for UI references
     itemId: itemId,
     itemTitle: itemTitle,
     itemType: itemType || 'found',
@@ -704,8 +711,10 @@ export async function submitClaim({ itemId, itemTitle, itemType, itemCollection,
     createdAt: serverTimestamp()
   };
 
-  const docRef = doc(db, 'claims', claimId);
-  await setDoc(docRef, claimData);
+  // Single setDoc() — no second updateDoc() needed, which avoids the
+  // permission error because students cannot update claims after creation.
+  // Old CLM-<timestamp> claims in the database remain fully readable.
+  await setDoc(doc(db, 'claims', claimId), claimData);
 
   // Notify admins of new pending claim
   try {
@@ -725,7 +734,7 @@ export async function submitClaim({ itemId, itemTitle, itemType, itemCollection,
 
   return {
     success: true,
-    ticketNumber: claimId,
+    ticketNumber: claimId,  // Ticket display in UI unchanged — just a different ID format
     claim: claimData
   };
 }
@@ -796,7 +805,7 @@ export async function reviewClaim(claimId, decision, adminNotes = '', claimData 
 
   await updateDoc(claimRef, updatePayload);
 
-  // If approved, mark the corresponding item as 'resolved' / 'claimed'
+  // If approved, mark the corresponding item as resolved
   if (decision === 'approved' && claimData && claimData.itemId) {
     try {
       const collName = claimData.itemCollection || (claimData.itemType === 'lost' ? 'lost_items' : 'found_items');
@@ -817,7 +826,10 @@ export async function reviewClaim(claimId, decision, adminNotes = '', claimData 
     try {
       await addDoc(collection(db, 'notifications'), {
         userId: claimData.claimantUid,
-        title: decision === 'approved' ? 'Ownership Claim Approved! 🎉' : 'Claim Verification Update',
+        claimId: claimId,
+        title: decision === 'approved'
+          ? 'Ownership Claim Approved! 🎉'
+          : 'Claim Verification Update',
         message: decision === 'approved'
           ? `Your claim for "${claimData.itemTitle}" has been verified. Present your Student ID at ${claimData.pickupStation || 'Campus Desk'} for pickup.`
           : `Your claim for "${claimData.itemTitle}" was reviewed and rejected. Staff notes: ${adminNotes || 'Verification traits did not match.'}`,
